@@ -1,0 +1,37 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function administrator() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'password'
+        && exists(/databases/$(database)/documents/grafiplotAdmins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/grafiplotAdmins/$(request.auth.uid)).data.enabled == true;
+    }
+    // Only Firebase Console/Admin SDK can grant or revoke administrator access.
+    match /grafiplotAdmins/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+    match /artifacts/grafiplot-app/public/data/clients/{clientId} {
+      allow read, write: if administrator();
+    }
+    match /artifacts/grafiplot-app/public/data/clientPortals/{token} {
+      // Possession of one unguessable URL permits one read, never enumeration.
+      allow get: if token.matches('^[a-f0-9]{64}$');
+      allow list: if false;
+      allow create, update: if administrator()
+        && token.matches('^[a-f0-9]{64}$')
+        && request.resource.data.keys().hasAll(['id', 'name', 'jobs', 'payments', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['id', 'name', 'jobs', 'payments', 'updatedAt'])
+        && request.resource.data.id == token
+        && request.resource.data.name is string
+        && request.resource.data.jobs is list
+        && request.resource.data.payments is list
+        && request.resource.data.updatedAt is string;
+      allow delete: if administrator();
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

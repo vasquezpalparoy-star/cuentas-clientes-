@@ -1,2 +1,28 @@
-# cuentas-clientes-
-aaaaaaaaaaaaaaaa
+# Grafiplot — Cuentas de clientes
+
+Panel de clientes, trabajos, abonos y saldos con Firebase.
+
+- Administración con correo y contraseña, restringida a usuarios habilitados.
+- Portal público de consulta con enlace aleatorio, sin registro ni contraseña.
+- Cada enlace consulta únicamente un estado de cuenta; no descarga la lista de clientes.
+- Copias y restauración JSON, exportación PDF e impresión.
+
+**Configuración obligatoria:** sigue [CONFIGURAR-ACCESO.md](CONFIGURAR-ACCESO.md)
+para habilitar la cuenta administradora y publicar las reglas de Firestore.
+Los archivos del repositorio por sí solos no cambian las reglas en producción.
+
+Los enlaces anteriores con `cli_…` deben reemplazarse desde el botón de compartir
+del panel. Los nuevos enlaces muestran nombre y movimientos, sin teléfono,
+DNI/RUC, notas privadas ni códigos de operación.
+
+## Pruebas
+
+```
+npm ci
+npm run test:ui
+npm run test:rules
+```
+
+Se prueban inicio/cierre de sesión, autorización, guardado, proyección pública,
+lectura individual y denegación de escrituras/listados sin permiso.
+Las reglas se verifican en el emulador, con un proyecto demo.
