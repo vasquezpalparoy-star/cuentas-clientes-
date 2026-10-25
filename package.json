@@ -3,7 +3,7 @@
   "version": "1.1.0",
   "private": true,
   "scripts": {
-    "test:ui": "node --test tests/access.test.cjs",
+    "test:ui": "node --test tests/access.test.cjs tests/navigation-save.test.cjs",
     "test:rules": "firebase emulators:exec --only firestore --project demo-grafiplot \"node --test tests/firestore.test.cjs\""
   },
   "devDependencies": {

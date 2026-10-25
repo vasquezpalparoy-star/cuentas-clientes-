@@ -21,6 +21,11 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
 
   <style>
+    #clientNavigation button[aria-current="page"] {
+      background: #dc2626;
+      border-color: #ef4444;
+      color: #fff;
+    }
     body {
       font-family: 'Inter', sans-serif;
     }
@@ -133,6 +138,10 @@
       </div>
     </header>
 
+    <nav id="clientNavigation" aria-label="Pantallas de clientes" style="display:none" class="no-print flex gap-2">
+      <button id="clientsTab" onclick="showClients()" class="px-4 py-3 rounded-xl font-bold text-sm border border-slate-700">Clientes</button>
+      <button id="clientDetailTab" onclick="showClientDetail()" disabled class="px-4 py-3 rounded-xl font-bold text-sm border border-slate-700 disabled:opacity-40">Cuenta del cliente</button>
+    </nav>
     <!-- Resumen de Métricas Globales -->
     <section id="globalMetricsSection" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
       <div class="card-bg p-4 rounded-2xl border-l-4 border-l-sky-500 border border-slate-800 bg-slate-950">
@@ -402,13 +411,14 @@
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, signInWithEmailAndPassword, sendPasswordResetEmail, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, collection, doc, getDoc, writeBatch, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getFirestore, collection, doc, getDoc, writeBatch, runTransaction, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     // Global App State
     window.state = {
       isDarkMode: true,
       clients: [],
       selectedClientId: null,
+      activeView: 'clients',
       searchQuery: '',
       isSyncing: false,
       isClientPortal: false,
@@ -518,7 +528,7 @@
       finally { setLoginBusy(false); }
     };
     window.logoutAdmin = async function() {
-      authEpoch++; stopDataListener(); window.state.isAdmin = false; window.state.clients = []; window.state.selectedClientId = null; renderApp();
+      authEpoch++; stopDataListener(); window.state.isAdmin = false; window.state.clients = []; window.state.selectedClientId = null; window.state.activeView = 'clients'; renderApp();
       try { await signOut(window.state.firebase.auth); } catch (error) { setAuthMessage('No se pudo cerrar la sesión. Vuelve a intentar.'); }
     };
 
@@ -527,7 +537,7 @@
       if (!canManage()) return;
       const client = window.state.clients.find(c => c.id === clientId);
       if (!client) return;
-      const saved = await saveClientToFirestore(client);
+      const saved = await saveClientToFirestore(client, current => current, true);
       if (!saved) return;
       const baseUrl = window.location.origin + window.location.pathname;
       const shareUrl = `${baseUrl}?c=${saved.shareToken}`;
@@ -576,7 +586,7 @@
         }
         onAuthStateChanged(fbState.auth, async (usr) => {
           const epoch = ++authEpoch;
-          stopDataListener(); window.state.isAdmin = false; window.state.clients = []; window.state.selectedClientId = null;
+          stopDataListener(); window.state.isAdmin = false; window.state.clients = []; window.state.selectedClientId = null; window.state.activeView = 'clients';
           fbState.isConnected = false; fbState.userUid = usr?.uid || null;
           renderApp();
           if (!usr || usr.isAnonymous) {
@@ -638,7 +648,7 @@
         snapshot.forEach(docSnap => { const client = {...docSnap.data(), id:docSnap.id}; if (validClient(client)) loaded.push(client); });
         loaded.sort((a,b) => a.name.localeCompare(b.name));
         window.state.clients = loaded;
-        if (!loaded.some(c => c.id === window.state.selectedClientId)) window.state.selectedClientId = loaded[0]?.id || null;
+        if (!loaded.some(c => c.id === window.state.selectedClientId)) { window.state.selectedClientId = null; window.state.activeView = 'clients'; }
         renderApp();
       }, error => {
         if (epoch !== authEpoch) return;
@@ -647,23 +657,35 @@
         window.state.clients = []; renderApp(); updateFirebaseIndicatorUI();
       });
     }
-    window.saveClientToFirestore = async function(clientData) {
+    window.saveClientToFirestore = async function(clientData, mutate = null, requireExisting = false) {
       if (!canManage()) return false;
       const {db, appId, isConnected} = window.state.firebase;
       if (!db || !isConnected) { alert('Conéctate a Firebase antes de guardar.'); return false; }
       if (!validClient(clientData)) { alert('El cliente contiene identificadores o datos no válidos.'); return false; }
+      const epoch = authEpoch;
+      const proposedToken = validToken(clientData.shareToken) ? clientData.shareToken : newShareToken();
       try {
         showSyncing(true);
-        const saved = {...clientData, shareToken: validToken(clientData.shareToken) ? clientData.shareToken : newShareToken()};
-        delete saved.docId;
-        const batch = writeBatch(db);
-        batch.set(doc(db,'artifacts',appId,'public','data','clients',String(saved.id)),saved);
-        batch.set(doc(db,'artifacts',appId,'public','data','clientPortals',saved.shareToken),publicStatement(saved));
-        await batch.commit();
-        const index = window.state.clients.findIndex(c => c.id === saved.id);
-        if (canManage()) { if (index < 0) window.state.clients.push(saved); else window.state.clients[index] = saved; renderApp(); }
+        const ref = doc(db,'artifacts',appId,'public','data','clients',String(clientData.id));
+        const saved = await runTransaction(db, async transaction => {
+          const snapshot = await transaction.get(ref);
+          if (requireExisting && !snapshot.exists()) throw new Error('Cliente eliminado');
+          const current = snapshot.exists() ? {...snapshot.data(),id:clientData.id} : null;
+          const next = mutate ? mutate(current) : {...current,...clientData};
+          const value = {...next, id:clientData.id, shareToken:validToken(current?.shareToken) ? current.shareToken : proposedToken};
+          delete value.docId;
+          if (!validClient(value)) throw new Error('Datos no válidos');
+          transaction.set(ref,value);
+          transaction.set(doc(db,'artifacts',appId,'public','data','clientPortals',value.shareToken),publicStatement(value));
+          return value;
+        });
+        if (canManage() && authEpoch === epoch) {
+          const index = window.state.clients.findIndex(c => c.id === saved.id);
+          if (index < 0) window.state.clients.push(saved); else window.state.clients[index] = saved;
+          renderApp();
+        }
         return saved;
-      } catch (error) { alert('No se pudo guardar en Firebase. Revisa tus permisos y la conexión.'); return false; }
+      } catch (error) { alert('No se pudo confirmar el guardado. Revisa la conexión y vuelve a intentar desde este formulario.'); return false; }
       finally { showSyncing(false); }
     };
     window.deleteClientFromFirestore = async function(clientId) {
@@ -685,14 +707,65 @@
       finally { showSyncing(false); }
     };
 
+    let activeWrites = 0;
     function showSyncing(val) {
-      window.state.isSyncing = val;
+      activeWrites = Math.max(0, activeWrites + (val ? 1 : -1));
+      window.state.isSyncing = activeWrites > 0;
       const el = document.getElementById('syncBadge');
       if (el) {
-        if (val) el.classList.remove('hidden');
+        if (window.state.isSyncing) el.classList.remove('hidden');
         else el.classList.add('hidden');
       }
     }
+
+    const pendingForms = new Set();
+    function prepareForm(modalId, prefix) {
+      if (pendingForms.has(modalId)) return false;
+      document.getElementById(modalId).dataset.operationId = prefix + newShareToken();
+      return true;
+    }
+    async function submitOnce(modalId, save) {
+      const modal = document.getElementById(modalId);
+      // Synchronous lock also catches queued taps after the modal has closed.
+      if (!canManage() || modal.classList.contains('hidden') || pendingForms.has(modalId)) return;
+      pendingForms.add(modalId);
+      const controls = Array.from(modal.querySelectorAll('button,input,textarea,select'));
+      const disabled = controls.map(el => el.disabled);
+      const button = modal.querySelector('button[type="submit"]');
+      const originalLabel = button?.innerHTML;
+      controls.forEach(el => el.disabled = true);
+      if (button) button.textContent = 'Guardando…';
+      modal.setAttribute('aria-busy','true');
+      try { await save(); }
+      finally {
+        controls.forEach((el,i) => el.disabled = disabled[i]);
+        if (button) button.innerHTML = originalLabel;
+        modal.removeAttribute('aria-busy');
+        pendingForms.delete(modalId);
+      }
+    }
+    function upsertMovement(list, value) {
+      return [...(list || []).filter(item => String(item.id) !== String(value.id)), value];
+    }
+    function compactNavigation() { return !!window.GrafiplotAndroid || window.innerWidth < 1024; }
+    window.showClients = function() { window.state.activeView = 'clients'; renderApp(); };
+    window.showClientDetail = function() {
+      if (!window.state.clients.some(c => c.id === window.state.selectedClientId)) return;
+      window.state.activeView = 'detail'; renderApp();
+    };
+    window.handleAppBack = function() {
+      for (const id of ['modalVoucherViewer','modalDelete','modalPayment','modalJob','modalClient','modalFirebase']) {
+        const modal = document.getElementById(id);
+        if (modal && !modal.classList.contains('hidden')) {
+          if (pendingForms.has(id)) showToast('El guardado sigue en curso…');
+          else modal.classList.add('hidden');
+          return true;
+        }
+      }
+      if (!window.state.isClientPortal && compactNavigation() && window.state.activeView === 'detail') { showClients(); return true; }
+      return false;
+    };
+    window.addEventListener('resize', () => { if (window.state.isAdmin || window.state.isClientPortal) renderApp(); });
 
     // Actualización del botón e indicador verde/rojo de Firebase
     window.updateFirebaseIndicatorUI = function() {
@@ -822,6 +895,20 @@
           detailContainer.classList.add('lg:col-span-8');
         }
       }
+
+      const compact = compactNavigation() && !isPortal;
+      const detail = window.state.activeView === 'detail' && !!window.state.selectedClientId;
+      const navigation = document.getElementById('clientNavigation');
+      navigation.style.display = compact ? 'flex' : 'none';
+      sidebarEl.style.display = isPortal || (compact && detail) ? 'none' : '';
+      detailContainer.style.display = compact && !detail ? 'none' : '';
+      metricsSec.style.display = compact || isPortal ? 'none' : '';
+      sidebarEl.style.gridColumn = compact ? '1 / -1' : '';
+      detailContainer.style.gridColumn = compact ? '1 / -1' : '';
+      document.getElementById('clientsTab').setAttribute('aria-current', detail ? 'false' : 'page');
+      document.getElementById('clientsTab').textContent = detail ? '← Clientes' : 'Clientes';
+      document.getElementById('clientDetailTab').setAttribute('aria-current', detail ? 'page' : 'false');
+      document.getElementById('clientDetailTab').disabled = !window.state.selectedClientId;
 
       // 1. Renderizar Métricas Globales (Solo Administrador)
       if (!isPortal) {
@@ -1089,7 +1176,9 @@
 
     // Event Handlers & Modal Controllers
     window.selectClient = function(id) {
+      if (!window.state.clients.some(c => c.id === id)) return;
       window.state.selectedClientId = id;
+      window.state.activeView = 'detail';
       renderApp();
     };
 
@@ -1117,6 +1206,7 @@
 
     // Client Modal
     window.openClientModal = function(clientId = null) {
+      if (!canManage() || !prepareForm('modalClient','cli_')) return;
       const modal = document.getElementById('modalClient');
       const title = document.getElementById('modalClientTitle');
       
@@ -1142,48 +1232,49 @@
       refreshIcons();
     };
 
-    window.closeClientModal = function() {
+    window.closeClientModal = function(force = false) {
+      if (!force && pendingForms.has('modalClient')) return;
       document.getElementById('modalClient').classList.add('hidden');
     };
 
     window.handleClientSubmit = async function(e) {
       e.preventDefault();
-      const id = document.getElementById('clientFormId').value;
-      const name = document.getElementById('clientFormName').value.trim();
-      const phone = document.getElementById('clientFormPhone').value.trim();
-      const dniRuc = document.getElementById('clientFormDni').value.trim();
-      const notes = document.getElementById('clientFormNotes').value.trim();
+      return submitOnce('modalClient', async () => {
+        const id = document.getElementById('clientFormId').value;
+        const name = document.getElementById('clientFormName').value.trim();
+        const phone = document.getElementById('clientFormPhone').value.trim();
+        const dniRuc = document.getElementById('clientFormDni').value.trim();
+        const notes = document.getElementById('clientFormNotes').value.trim();
 
-      if (!canManage() || !name) return;
+        if (!canManage() || !name) return;
 
-      if (id) {
-        const existing = window.state.clients.find(c => c.id === id);
-        if (existing) {
-          if (!await saveClientToFirestore({
-            ...existing,
+        if (id) {
+          const existing = window.state.clients.find(c => c.id === id);
+          if (existing) {
+            if (!await saveClientToFirestore(existing, current => ({...current,name,phone,dniRuc,notes,updatedAt:new Date().toISOString()}), true)) return;
+          }
+        } else {
+          const newClient = {
+            id: document.getElementById('modalClient').dataset.operationId,
             name, phone, dniRuc, notes,
+            jobs: [],
+            payments: [],
+            createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString()
-          })) return;
+          };
+          if (!await saveClientToFirestore(newClient, current => ({...newClient,...current,name,phone,dniRuc,notes,updatedAt:new Date().toISOString()}))) return;
+          window.state.selectedClientId = newClient.id;
+          window.state.activeView = 'detail';
         }
-      } else {
-        const newClient = {
-          id: 'cli_' + Date.now(),
-          name, phone, dniRuc, notes,
-          jobs: [],
-          payments: [],
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
-        };
-        if (!await saveClientToFirestore(newClient)) return;
-        window.state.selectedClientId = newClient.id;
-      }
 
-      closeClientModal();
-      renderApp();
+        closeClientModal(true);
+        renderApp();
+      });
     };
 
     // Job Modal Logic
     window.openJobModal = function(jobId = null) {
+      if (!canManage() || !prepareForm('modalJob','job_')) return;
       const selected = window.state.clients.find(c => c.id === window.state.selectedClientId);
       if (!selected) {
         alert("Selecciona un cliente de la lista.");
@@ -1208,7 +1299,8 @@
       refreshIcons();
     };
 
-    window.closeJobModal = function() {
+    window.closeJobModal = function(force = false) {
+      if (!force && pendingForms.has('modalJob')) return;
       document.getElementById('modalJob').classList.add('hidden');
     };
 
@@ -1287,45 +1379,42 @@
 
     window.handleJobSubmit = async function(e) {
       e.preventDefault();
-      const selected = window.state.clients.find(c => c.id === window.state.selectedClientId);
-      if (!selected) return;
+      return submitOnce('modalJob', async () => {
+        const selected = window.state.clients.find(c => c.id === window.state.selectedClientId);
+        if (!selected) return;
 
-      const editingId = document.getElementById('jobFormEditingId').value;
-      const jobDate = document.getElementById('jobFormDate').value;
+        const editingId = document.getElementById('jobFormEditingId').value;
+        const jobDate = document.getElementById('jobFormDate').value;
 
-      let totalSum = 0;
-      const formattedItems = window.state.jobItems.map(item => {
-        const q = parseFloat(item.quantity) || 1;
-        const u = parseFloat(item.unitPrice) || 0;
-        const subtotal = q * u;
-        totalSum += subtotal;
-        const rawDetails = (item.rawDetails || '').trim();
-        const details = item.printSize === 'Personalizado' 
-          ? (rawDetails || 'Trabajo Personalizado')
-          : `Impresión ${item.printSize}${rawDetails ? ' - ' + rawDetails : ''}`;
+        let totalSum = 0;
+        const formattedItems = window.state.jobItems.map(item => {
+          const q = parseFloat(item.quantity) || 1;
+          const u = parseFloat(item.unitPrice) || 0;
+          const subtotal = q * u;
+          totalSum += subtotal;
+          const rawDetails = (item.rawDetails || '').trim();
+          const details = item.printSize === 'Personalizado' 
+            ? (rawDetails || 'Trabajo Personalizado')
+            : `Impresión ${item.printSize}${rawDetails ? ' - ' + rawDetails : ''}`;
 
-        return { printSize: item.printSize, quantity: q, unitPrice: u, rawDetails, details, subtotal };
-      });
-
-      const currentJobs = selected.jobs || [];
-      let updatedJobs = [];
-
-      if (editingId) {
-        updatedJobs = currentJobs.map(j => {
-          if (j.id == editingId) return { ...j, date: jobDate, items: formattedItems, price: totalSum };
-          return j;
+          return { printSize: item.printSize, quantity: q, unitPrice: u, rawDetails, details, subtotal };
         });
-      } else {
-        updatedJobs = [...currentJobs, { id: Date.now(), date: jobDate, items: formattedItems, price: totalSum }];
-      }
 
-      if (!await saveClientToFirestore({ ...selected, jobs: updatedJobs, updatedAt: new Date().toISOString() })) return;
-      closeJobModal();
-      renderApp();
+        const id = editingId || document.getElementById('modalJob').dataset.operationId;
+        if (!await saveClientToFirestore(selected, current => {
+          if (editingId && !(current.jobs || []).some(j => String(j.id) === editingId)) throw new Error('Trabajo eliminado');
+          const existing = (current.jobs || []).find(j => String(j.id) === String(id));
+          const job = {...existing,id,date:jobDate,items:formattedItems,price:totalSum};
+          return {...current,jobs:upsertMovement(current.jobs,job),updatedAt:new Date().toISOString()};
+        }, true)) return;
+        closeJobModal(true);
+        renderApp();
+      });
     };
 
     // Payment Modal Logic
     window.openPaymentModal = function(paymentId = null) {
+      if (!canManage() || !prepareForm('modalPayment','pay_')) return;
       const selected = window.state.clients.find(c => c.id === window.state.selectedClientId);
       if (!selected) {
         alert("Selecciona un cliente de la lista.");
@@ -1354,44 +1443,41 @@
       refreshIcons();
     };
 
-    window.closePaymentModal = function() {
+    window.closePaymentModal = function(force = false) {
+      if (!force && pendingForms.has('modalPayment')) return;
       document.getElementById('modalPayment').classList.add('hidden');
     };
 
     window.handlePaymentSubmit = async function(e) {
       e.preventDefault();
-      const selected = window.state.clients.find(c => c.id === window.state.selectedClientId);
-      if (!selected) return;
+      return submitOnce('modalPayment', async () => {
+        const selected = window.state.clients.find(c => c.id === window.state.selectedClientId);
+        if (!selected) return;
 
-      const editingId = document.getElementById('paymentFormEditingId').value;
-      const date = document.getElementById('paymentFormDate').value;
-      const paymentMethod = document.getElementById('paymentFormMethod').value;
-      const paymentCode = document.getElementById('paymentFormCode').value.trim();
-      const amount = parseFloat(document.getElementById('paymentFormAmount').value) || 0;
-      const rawDetails = document.getElementById('paymentFormDetails').value.trim();
+        const editingId = document.getElementById('paymentFormEditingId').value;
+        const date = document.getElementById('paymentFormDate').value;
+        const paymentMethod = document.getElementById('paymentFormMethod').value;
+        const paymentCode = document.getElementById('paymentFormCode').value.trim();
+        const amount = parseFloat(document.getElementById('paymentFormAmount').value) || 0;
+        const rawDetails = document.getElementById('paymentFormDetails').value.trim();
 
-      if (amount <= 0) return;
+        if (amount <= 0) return;
 
-      // Construir el texto detallado combinando método, código y notas adicionales
-      let details = paymentMethod;
-      if (paymentCode) details += ` (Op: ${paymentCode})`;
-      if (rawDetails) details += ` - ${rawDetails}`;
-      
-      const currentPayments = selected.payments || [];
-      let updatedPayments = [];
-
-      if (editingId) {
-        updatedPayments = currentPayments.map(p => {
-          if (p.id == editingId) return { ...p, date, paymentMethod, paymentCode, rawDetails, details, amount };
-          return p;
-        });
-      } else {
-        updatedPayments = [...currentPayments, { id: Date.now(), date, paymentMethod, paymentCode, rawDetails, details, amount }];
-      }
-
-      if (!await saveClientToFirestore({ ...selected, payments: updatedPayments, updatedAt: new Date().toISOString() })) return;
-      closePaymentModal();
-      renderApp();
+        // Construir el texto detallado combinando método, código y notas adicionales
+        let details = paymentMethod;
+        if (paymentCode) details += ` (Op: ${paymentCode})`;
+        if (rawDetails) details += ` - ${rawDetails}`;
+        
+        const id = editingId || document.getElementById('modalPayment').dataset.operationId;
+        if (!await saveClientToFirestore(selected, current => {
+          if (editingId && !(current.payments || []).some(p => String(p.id) === editingId)) throw new Error('Pago eliminado');
+          const existing = (current.payments || []).find(p => String(p.id) === String(id));
+          const payment = {...existing,id,date,paymentMethod,paymentCode,rawDetails,details,amount};
+          return {...current,payments:upsertMovement(current.payments,payment),updatedAt:new Date().toISOString()};
+        }, true)) return;
+        closePaymentModal(true);
+        renderApp();
+      });
     };
 
     // Delete Confirmation Logic
@@ -1416,11 +1502,9 @@
         const selected = window.state.clients.find(c => c.id === window.state.selectedClientId);
         if (selected) {
           if (target.type === 'job') {
-            const updated = (selected.jobs || []).filter(j => j.id != target.id);
-            if (!await saveClientToFirestore({ ...selected, jobs: updated })) return;
+            if (!await saveClientToFirestore(selected, current => ({...current,jobs:(current.jobs || []).filter(j => j.id != target.id)}),true)) return;
           } else if (target.type === 'payment') {
-            const updated = (selected.payments || []).filter(p => p.id != target.id);
-            if (!await saveClientToFirestore({ ...selected, payments: updated })) return;
+            if (!await saveClientToFirestore(selected, current => ({...current,payments:(current.payments || []).filter(p => p.id != target.id)}),true)) return;
           }
         }
       }
@@ -1568,4 +1652,5 @@
   </script>
 </body>
 </html>
+
 

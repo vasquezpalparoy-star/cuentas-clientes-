@@ -9,7 +9,7 @@ const tick = () => new Promise(r=>setTimeout(r,20));
 async function fixture(query='', enabled=true) {
   const dom = new JSDOM(source.replace(/<script[\s\S]*?<\/script>/g,''), {url:'https://example.test/'+query, runScripts:'outside-only'});
   const w=dom.window; w.alert=()=>{}; w.lucide={createIcons(){}};
-  const state={auth:{currentUser:null},reads:[],writes:[],role:enabled,failWrites:false,callbacks:[],listeners:0};
+  const state={auth:{currentUser:null},reads:[],writes:[],role:enabled,failWrites:false,callbacks:[],listeners:0,server:new Map(),delay:null,failAfterCommit:false,transactions:0};
   const user={uid:'owner',email:'owner@example.test',isAnonymous:false,providerData:[{providerId:'password'}]};
   const fake={
     initializeApp:()=>({}),getAuth:()=>state.auth,getFirestore:()=>({}),
@@ -24,7 +24,21 @@ async function fixture(query='', enabled=true) {
       else cb({exists:()=>true,data:()=>({id:'a'.repeat(64),name:'Cliente público',jobs:[],payments:[]})});
       return ()=>{state.listeners--;};
     },
-    writeBatch:()=>{const operations=[];return {set:(ref,data)=>operations.push({type:'set',ref,data}),delete:ref=>operations.push({type:'delete',ref}),commit:async()=>{if(state.failWrites)throw Error('offline');state.writes.push(operations);}};}
+    writeBatch:()=>{const operations=[];return {set:(ref,data)=>operations.push({type:'set',ref,data}),delete:ref=>operations.push({type:'delete',ref}),commit:async()=>{if(state.failWrites)throw Error('offline');state.writes.push(operations);for(const o of operations){if(o.type==='delete')state.server.delete(o.ref.path);else state.server.set(o.ref.path,o.data);}}};},
+    runTransaction:async(_db,update)=>{
+      state.transactions++;
+      if(state.delay) await state.delay;
+      if(state.failWrites) throw Error('offline');
+      const operations=[];
+      const value=await update({
+        get:async ref=>({exists:()=>state.server.has(ref.path),data:()=>state.server.get(ref.path)}),
+        set:(ref,data)=>operations.push({type:'set',ref,data})
+      });
+      for(const op of operations)state.server.set(op.ref.path,op.data);
+      state.writes.push(operations);
+      if(state.failAfterCommit){state.failAfterCommit=false;throw Error('lost acknowledgement');}
+      return value;
+    }
   };
   w.__firebase=fake;
   await tick();
@@ -89,3 +103,4 @@ test('legacy or malformed links never query private documents',async()=>{
     try{assert.equal(f.state.reads.length,0);assert.equal(f.w.state.clients.length,0);assert.match(f.w.state.portalError,/actualizarse/);}finally{f.dom.window.close();}
   }
 });
+
