@@ -54,6 +54,44 @@
     .custom-scrollbar::-webkit-scrollbar-thumb { background: rgba(100,116,139,0.5); border-radius: 4px; }
     .custom-scrollbar::-webkit-scrollbar-thumb:hover { background: rgba(100,116,139,0.8); }
   </style>
+  <style>
+    /* La vista administrativa no usa estas clases. */
+    .gp-statement{max-width:740px;margin:auto;color:#f8fafc;font-size:1rem;overflow-wrap:anywhere;color-scheme:dark}
+    .gp-statement p,.gp-statement h2,.gp-statement ul,.gp-statement ol{margin:0;padding:0}
+    .gp-statement h2{font-size:clamp(1.45rem,5vw,2.1rem);font-weight:850;line-height:1.15}
+    .gp-statement .gp-name,.gp-statement .gp-caption{color:#bdc8d8;font-size:.875rem}
+    .gp-statement .gp-name{margin-top:.35rem}
+    .gp-statement .gp-summary{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem;margin:1.15rem 0}
+    .gp-statement .gp-summary>div{border:1px solid #465166;border-radius:.85rem;background:#171d29;padding:.8rem;text-align:center;line-height:1.25}
+    .gp-statement .gp-summary strong{display:block;margin-top:.25rem;font-size:clamp(1.1rem,4vw,1.5rem)}
+    .gp-statement .gp-summary .gp-major{grid-column:1/-1;background:#b70929;border-color:#ff5270;padding:1.05rem}
+    .gp-statement .gp-summary .gp-major.gp-settled{background:#115b3d;border-color:#4ade80}
+    .gp-statement .gp-summary .gp-major strong{font-size:clamp(2rem,8vw,3rem);letter-spacing:-.04em}
+    .gp-statement .gp-paid .gp-amount,.gp-statement .gp-paid-total{color:#80edaa}
+    .gp-statement .gp-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.35rem;margin:1rem 0 .55rem}
+    .gp-statement .gp-tabs button,.gp-statement .gp-actions a,.gp-statement .gp-actions button{border:1px solid #617086;border-radius:.68rem;min-height:44px;padding:.55rem .35rem;text-align:center;font:inherit;font-size:.875rem;font-weight:750;color:inherit;background:#141c28;cursor:pointer}
+    .gp-statement .gp-tabs [aria-pressed=true]{background:#c70c2d;border-color:#ff5270;color:#fff}
+    .gp-statement :focus-visible{outline:3px solid #93c5fd;outline-offset:2px}
+    .gp-statement .gp-list{list-style:none;margin:.65rem 0 0;display:grid;gap:.6rem}
+    .gp-statement .gp-row{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:.65rem;row-gap:.2rem;border:1px solid #414d60;border-radius:.8rem;background:#141c28;padding:.75rem;font-size:.94rem;line-height:1.4}
+    .gp-statement .gp-date{color:#becade;font-size:.82rem;font-weight:600}
+    .gp-statement .gp-amount{white-space:nowrap;align-self:start;text-align:right;font-weight:800}
+    .gp-statement .gp-balance{grid-column:1/-1;font-size:.86rem;color:#dbe5f4}
+    .gp-statement .gp-timeline .gp-list{border-left:2px solid #566680;margin-left:.35rem;padding-left:.85rem}
+    .gp-statement .gp-timeline .gp-row{position:relative}
+    .gp-statement .gp-timeline .gp-row:before{content:"";position:absolute;width:.65rem;height:.65rem;left:-1.26rem;top:1rem;border-radius:50%;background:#fb4761;border:1px solid #fff}
+    .gp-statement .gp-timeline .gp-paid:before{background:#4ade80}
+    .gp-statement .gp-empty{margin-top:1rem;color:#cbd5e1}
+    .gp-statement .gp-actions{display:grid;gap:.55rem;margin-top:1.4rem}
+    .gp-statement .gp-actions a{display:flex;align-items:center;justify-content:center;text-decoration:none;border-color:#268959}
+    .gp-statement [hidden],.gp-statement .gp-print-only{display:none!important}
+    @media print{
+      .gp-statement,.gp-statement .gp-name,.gp-statement .gp-caption,.gp-statement .gp-date,.gp-statement .gp-balance,.gp-statement .gp-paid-total,.gp-statement .gp-paid .gp-amount{color:#000!important}
+      .gp-statement .gp-summary>div,.gp-statement .gp-row{background:#fff!important;color:#000!important;border-color:#777!important;break-inside:avoid}
+      .gp-statement .gp-print-only{display:block!important}
+      .gp-statement .gp-screen-only{display:none!important}
+    }
+  </style>
 </head>
 <body class="bg-slate-900 text-slate-100 min-h-screen transition-colors duration-300" id="appBody">
 
@@ -1022,6 +1060,66 @@
       }).join('');
     }
 
+    function renderCustomerStatement(panel, selected, values) {
+  const { timeline, currentBalance, totalDebt, totalPaid } = values;
+  // Reverse only the display: the running balances are already calculated chronologically.
+  const newest = [...timeline].reverse();
+  const filters = [['trabajos', 'Trabajos'], ['pagos', 'Pagos'], ['cronologia', 'Cronología']];
+  const active = filters.some(([id]) => id === window.state.customerStatementTab) ? window.state.customerStatementTab : 'cronologia';
+  const money = amount => `S/ ${Math.abs(Number(amount) || 0).toFixed(2)}`;
+  const dateLabel = value => {
+    const raw = String(value ?? '');
+    const date = new Date(raw);
+    if (!raw || !Number.isFinite(date.getTime())) return 'Fecha no indicada';
+    return new Intl.DateTimeFormat('es-PE', {day:'numeric',month:'short',year:'numeric',timeZone:'UTC'}).format(date);
+  };
+  const rows = (list, chronological) => list.length ? `<ol class="gp-list">${list.map(item => {
+    const job = item.type === 'job';
+    const desc = job ? (item.items || []).map(sub => `<p>${escapeHtml(sub.details || 'Trabajo')}${sub.quantity ? ` <small>· Cant.: ${escapeHtml(sub.quantity)}</small>` : ''}</p>`).join('') : '';
+    const amount = Number(job ? item.price : item.amount) || 0;
+    const signed = job ? amount : -amount;
+    const prefix = chronological ? (signed < 0 ? '−' : '+') : (amount < 0 ? '−' : '');
+    const balance = Number(item.currentBalance) || 0;
+    return `<li class="gp-row${job ? '' : ' gp-paid'}">
+      <div><p class="gp-date">${escapeHtml(dateLabel(item.date))}</p>
+      <p><strong>${job ? 'Trabajo' : 'Abono recibido'}</strong>${!job && item.details && item.details !== 'Abono' ? ` · ${escapeHtml(item.details)}` : ''}</p>${desc}</div>
+      <span class="gp-amount">${prefix}${money(amount)}</span>
+      ${chronological ? `<p class="gp-balance">Saldo después: ${money(balance)}${balance < 0 ? ' a favor' : ''}</p>` : ''}
+    </li>`;
+  }).join('')}</ol>` : `<p class="gp-empty">${chronological ? 'Aún no hay movimientos en tu cuenta.' : 'Aún no hay registros en esta pestaña.'}</p>`;
+  panel.innerHTML = `<section class="gp-statement" aria-label="Estado de cuenta del cliente">
+    <h2>Mi estado de cuenta</h2><p class="gp-name">${escapeHtml(selected.name)}</p>
+    <section class="gp-summary" aria-label="Resumen de tu cuenta">
+      <div class="gp-major${currentBalance > 0 ? '' : ' gp-settled'}"><span>${currentBalance > 0 ? 'Te falta pagar' : currentBalance < 0 ? 'Saldo a tu favor' : 'Estás al día'}</span><strong>${money(currentBalance)}</strong></div>
+      <div><span>Total de trabajos</span><strong>${money(totalDebt)}</strong></div>
+      <div><span>Ya pagaste</span><strong class="gp-paid-total">${money(totalPaid)}</strong></div>
+    </section>
+    <div class="gp-screen-only">
+      <div class="gp-tabs" role="group" aria-label="Secciones del estado de cuenta">
+        ${filters.map(([id, label]) => `<button type="button" data-gp-filter="${id}" aria-controls="gp-section-${id}" aria-pressed="${id === active}">${label}</button>`).join('')}
+      </div>
+      <p class="gp-caption">Más recientes primero</p>
+      ${filters.map(([id, label]) => `<section id="gp-section-${id}" aria-label="${label}"${id === 'cronologia' ? ' class="gp-timeline"' : ''}${id === active ? '' : ' hidden'}>${rows(id === 'cronologia' ? newest : newest.filter(i => i.type === (id === 'trabajos' ? 'job' : 'payment')),id === 'cronologia')}</section>`).join('')}
+      <div class="gp-actions">
+        <a href="https://wa.me/51952628844" target="_blank" rel="noopener noreferrer"><i data-lucide="message-circle" aria-hidden="true" style="width:1rem;height:1rem;margin-right:.45rem"></i>Consultar por WhatsApp</a>
+        <button type="button" data-gp-print>Imprimir o guardar PDF</button>
+      </div>
+      <p class="gp-caption" style="margin-top:.65rem">Vista de solo lectura</p>
+    </div>
+    <section class="gp-print-only" aria-label="Historial completo">${rows(newest,true)}</section>
+  </section>`;
+  const buttons = [...panel.querySelectorAll('[data-gp-filter]')];
+  buttons.forEach(button => button.addEventListener('click', () => {
+    window.state.customerStatementTab = button.dataset.gpFilter;
+    buttons.forEach(b => {
+      const chosen = b === button;
+      b.setAttribute('aria-pressed', String(chosen));
+      panel.querySelector('#gp-section-' + b.dataset.gpFilter).hidden = !chosen;
+    });
+  }));
+  panel.querySelector('[data-gp-print]').addEventListener('click', () => window.print());
+}
+
     function renderClientDetail() {
       const panel = document.getElementById('clientDetailPanel');
       const selected = window.state.clients.find(c => c.id === window.state.selectedClientId);
@@ -1034,6 +1132,11 @@
             <h3 class="text-lg font-bold text-slate-400">${isPortal ? 'Consulta de estado de cuenta' : 'Ningún cliente seleccionado'}</h3>
             <p class="text-xs max-w-sm text-slate-500">${isPortal ? escapeHtml(window.state.portalError) : 'Selecciona un cliente de la lista de la izquierda para ver su historial de trabajos, abonos y estado de cuenta.'}</p>
           </div>`;
+        return;
+      }
+
+      if (isPortal) {
+        renderCustomerStatement(panel, selected, getClientTimeline(selected));
         return;
       }
 
