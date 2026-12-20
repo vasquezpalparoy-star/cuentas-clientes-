@@ -589,6 +589,55 @@
       finally { tempInput.remove(); }
     };
 
+    window.copyPaymentReminder = async function copyPaymentReminder(clientId) {
+  if (!canManage()) return;
+  const client = window.state.clients.find(c => c.id === clientId);
+  if (!client || !(getClientTotals(client).balance > 0)) return;
+  const epoch = authEpoch;
+  const shared = validToken(client.shareToken) ? client : await saveClientToFirestore(client, current => current, true);
+  if (!shared || !canManage() || epoch !== authEpoch || !(getClientTotals(shared).balance > 0)) return;
+  const url = new URL(window.location.pathname, window.location.origin);
+  url.searchParams.set('c', shared.shareToken);
+  const name = String(shared.name || '').trim().replace(/\s+/g, ' ');
+  const greeting = name ? `Hola, ${name}.` : 'Hola.';
+  const text = `${greeting} Le escribimos de Grafiplot para recordarle que tiene un saldo pendiente por sus trabajos. En este enlace puede consultar el detalle, los abonos registrados y el monto que queda por pagar.\n\nPor favor, indíquenos cuándo podría realizar el pago. Si tiene alguna duda sobre su cuenta, con gusto la revisamos. Gracias.\n\n${url.href}`;
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) { await navigator.clipboard.writeText(text); copied = true; }
+  } catch {}
+  if (copied) { showToast('Recordatorio copiado. Pégalo en WhatsApp.'); return; }
+  if (!canManage() || epoch !== authEpoch) return;
+  const field = document.createElement('textarea');
+  field.value = text; field.readOnly = true;
+  field.style.cssText = 'position:fixed;top:0;left:-9999px;';
+  document.body.appendChild(field);
+  field.select();
+  try { copied = document.execCommand('copy'); } catch {}
+  if (copied) {
+    field.remove();
+    showToast('Recordatorio copiado. Pégalo en WhatsApp.');
+    return;
+  }
+  const dialog = document.createElement('dialog');
+  dialog.className = 'w-[min(90vw,34rem)] p-4 rounded-xl border border-slate-600 bg-slate-900 text-white';
+  const title = document.createElement('p');
+  title.textContent = 'Copia este recordatorio y pégalo en WhatsApp.';
+  dialog.setAttribute('aria-label','Recordatorio para copiar');
+  field.style.cssText = 'width:100%;margin:0.75rem 0;color:#0f172a;';
+  field.rows = 9;
+  field.setAttribute('aria-label','Mensaje de recordatorio');
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.textContent = 'Cerrar';
+  close.className = 'rounded-lg border border-slate-600 px-4 py-2';
+  close.addEventListener('click', () => dialog.close());
+  dialog.addEventListener('close', () => dialog.remove(), {once:true});
+  dialog.append(title, field, close);
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  field.select();
+};
+
     // Inicializador de Firebase
     async function initFirebase() {
       checkUrlParams();
@@ -1175,6 +1224,10 @@
 
             <div class="no-print flex items-center gap-2 w-full md:w-auto">
               ${!isPortal ? `
+                ${currentBalance > 0 ? `
+                <button type="button" onclick="copyPaymentReminder('${selected.id}')" title="Copia el mensaje y el enlace privado para pegar en WhatsApp" class="flex items-center gap-1.5 rounded-lg border border-emerald-500/60 bg-emerald-500/10 px-3 py-2 text-xs font-bold text-emerald-400 hover:bg-emerald-500/20">
+                  <i data-lucide="copy" class="w-4 h-4" aria-hidden="true"></i> Copiar recordatorio
+                </button>` : ''}
                 <button onclick="openJobModal()" class="flex-1 md:flex-none text-xs bg-red-600 hover:bg-red-700 text-white font-bold px-3.5 py-2.5 rounded-xl transition-all border border-red-500 shadow-md flex items-center justify-center cursor-pointer active:scale-95">
                   <i data-lucide="plus" class="w-4 h-4 mr-1"></i> + Trabajo
                 </button>
@@ -1207,6 +1260,7 @@
 
           <!-- Tabla de Movimientos -->
           <div class="rounded-xl border border-slate-800 bg-slate-900 overflow-hidden">
+            <p class="px-3 py-2 text-xs font-semibold text-slate-400">Más recientes primero</p>
             <div class="p-0 overflow-x-auto max-h-[50vh] overflow-y-auto custom-scrollbar">
               <table class="w-full text-left text-xs min-w-[700px]">
                 <thead class="font-extrabold uppercase border-b bg-slate-800 text-slate-300 border-slate-700 sticky top-0 z-10">
@@ -1222,7 +1276,7 @@
                 <tbody class="divide-y divide-slate-800/80 font-medium">
                   ${timeline.length === 0 ? `
                     <tr><td colSpan="${isPortal ? '5' : '6'}" class="p-8 text-center font-bold text-slate-500">Este cliente no registra movimientos.</td></tr>
-                  ` : timeline.map(item => {
+                  ` : [...timeline].reverse().map(item => {
                     const isJob = item.type === 'job';
                     const rowBg = isJob ? 'bg-red-950/20 hover:bg-red-950/30' : 'bg-emerald-950/20 hover:bg-emerald-950/30';
 
